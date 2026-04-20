@@ -41,9 +41,9 @@ jobs:
 
     # Make outputs accessible to downstream jobs (e.g. deploy)
     outputs:
-      image_tag:    ${{ steps.meta.outputs.version }}
-      image_digest: ${{ steps.build.outputs.digest }}
-      image_ref:    ${{ steps.meta.outputs.tags }}
+      image_tag:      ${{ steps.meta.outputs.version }}
+      image_digest:   ${{ steps.build.outputs.digest }}
+      image_ref_scan: ${{ steps.scanref.outputs.image_ref }}
 
     steps:
       # -----------------------------------------------------------------------
@@ -91,7 +91,17 @@ jobs:
             type=ref,event=pr
 
       # -----------------------------------------------------------------------
-      # 5. Authenticate with Magalu Cloud Container Registry
+      # 5. Compute a single image reference for the security scan
+      #    meta.outputs.tags is a multi-line list; Trivy requires exactly one ref.
+      #    We use the SHA tag because it is immutable and always present.
+      # -----------------------------------------------------------------------
+      - name: Compute scan image reference
+        id: scanref
+        run: |
+          echo "image_ref=${{ env.REGISTRY }}/${{ env.REGISTRY_NAME }}/${{ env.IMAGE_NAME }}:sha-${GITHUB_SHA::7}" >> $GITHUB_OUTPUT
+
+      # -----------------------------------------------------------------------
+      # 6. Authenticate with Magalu Cloud Container Registry
       #    Credentials come from GitHub Secrets (see docs/secrets-setup.md)
       # -----------------------------------------------------------------------
       - name: Log in to Magalu Cloud Container Registry
@@ -161,15 +171,14 @@ jobs:
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
         with:
-          # Use the exact image ref produced by the build job
-          image-ref: ${{ needs.build-and-push.outputs.image_ref }}
+          # Single SHA-based ref produced by the build job (immutable, one tag)
+          image-ref: ${{ needs.build-and-push.outputs.image_ref_scan }}
           format: "table"
           exit-code: "0"          # Set to "1" to fail the build on HIGH/CRITICAL findings
           ignore-unfixed: true
           vuln-type: "os,library"
           severity: "CRITICAL,HIGH"
         env:
-          REGISTRY: container-registry.br-se1.magalu.cloud
           # Credentials so Trivy can pull from the private registry
           TRIVY_USERNAME: ${{ secrets.MGC_REGISTRY_USERNAME }}
           TRIVY_PASSWORD: ${{ secrets.MGC_REGISTRY_PASSWORD }}
