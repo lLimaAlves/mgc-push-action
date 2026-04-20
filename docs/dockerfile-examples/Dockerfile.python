@@ -1,0 +1,49 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Dockerfile example – Python application (multi-stage build)
+#
+# Stage 1 (builder) → installs dependencies into a virtual environment
+# Stage 2 (runtime) → copies only the venv, no build tools or pip cache
+#
+# Using a virtual environment makes it easy to copy only installed packages
+# without dragging in pip, wheel, or build headers into the final image.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Stage 1: Builder ─────────────────────────────────────────────────────────
+FROM python:3.13-slim AS builder
+
+ARG BUILD_DATE
+ARG VCS_REF
+ARG VERSION
+
+WORKDIR /app
+
+# Create a virtual environment inside the image
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Install dependencies first (cached layer — only re-runs when requirements change)
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# ── Stage 2: Runtime ─────────────────────────────────────────────────────────
+FROM python:3.13-slim AS runtime
+
+LABEL org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.version="${VERSION}"
+
+# Run as a non-root user for security
+RUN useradd --create-home appuser
+USER appuser
+WORKDIR /home/appuser/app
+
+# Copy the virtual environment from the builder stage
+COPY --from=builder --chown=appuser /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Copy application source
+COPY --chown=appuser . .
+
+EXPOSE 8000
+
+CMD ["python", "main.py"]

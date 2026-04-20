@@ -31,6 +31,11 @@ env:
   # The name of your Docker image (without tag).
   IMAGE_NAME: ${{ vars.IMAGE_NAME || github.event.repository.name }}
 
+# Minimal permissions — least privilege for all jobs.
+# Override at the job level if a specific job needs more.
+permissions:
+  contents: read
+
 jobs:
   # ───────────────────────────────────────────────────────────────────────────
   # JOB 1 ─ Build & Push
@@ -114,7 +119,7 @@ jobs:
           password: ${{ secrets.MGC_REGISTRY_PASSWORD }}
 
       # -----------------------------------------------------------------------
-      # 6. Build the Docker image (and push if not a PR)
+      # 7. Build the Docker image (and push if not a PR)
       #    Uses GitHub Actions cache to speed up subsequent builds.
       # -----------------------------------------------------------------------
       - name: Build and push Docker image
@@ -139,7 +144,7 @@ jobs:
             VERSION=${{ steps.meta.outputs.version }}
 
       # -----------------------------------------------------------------------
-      # 7. Print a summary in the Actions run so it's easy to find later
+      # 8. Print a summary in the Actions run so it's easy to find later
       # -----------------------------------------------------------------------
       - name: Write job summary
         if: github.event_name != 'pull_request'
@@ -169,7 +174,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@master
+        # Pinned to commit SHA for supply chain security (tag: v0.35.0)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           # Single SHA-based ref produced by the build job (immutable, one tag)
           image-ref: ${{ needs.build-and-push.outputs.image_ref_scan }}
