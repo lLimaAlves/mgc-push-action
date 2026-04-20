@@ -1,0 +1,171 @@
+name: Build and Push Docker Image to Magalu Cloud Registry
+
+# ─────────────────────────────────────────────────────────────────────────────
+# WHEN does this workflow run?
+# ─────────────────────────────────────────────────────────────────────────────
+on:
+  push:
+    branches:
+      - main          # Run on every push to main
+    tags:
+      - "v*.*.*"      # Run when a semantic version tag is pushed (e.g. v1.2.3)
+  pull_request:
+    branches:
+      - main          # Run on PRs targeting main (build only — no push)
+  workflow_dispatch:  # Allow manual triggering from the GitHub Actions UI
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GLOBAL environment variables (change these to match your project)
+# ─────────────────────────────────────────────────────────────────────────────
+env:
+  # Magalu Cloud region endpoint.
+  # Available regions:
+  #   Brazil Southeast 1 → container-registry.br-se1.magalu.cloud
+  #   Brazil Northeast 1 → container-registry.br-ne1.magalu.cloud
+  REGISTRY: container-registry.br-se1.magalu.cloud
+
+  # The name of the registry you created on Magalu Cloud Console.
+  # This becomes the namespace for your images.
+  REGISTRY_NAME: ${{ vars.MGC_REGISTRY_NAME }}
+
+  # The name of your Docker image (without tag).
+  IMAGE_NAME: ${{ vars.IMAGE_NAME || github.event.repository.name }}
+
+jobs:
+  # ───────────────────────────────────────────────────────────────────────────
+  # JOB 1 ─ Build & Push
+  # ───────────────────────────────────────────────────────────────────────────
+  build-and-push:
+    name: Build and Push
+    runs-on: ubuntu-latest
+
+    # Make outputs accessible to downstream jobs (e.g. deploy)
+    outputs:
+      image_tag:    ${{ steps.meta.outputs.version }}
+      image_digest: ${{ steps.build.outputs.digest }}
+
+    steps:
+      # -----------------------------------------------------------------------
+      # 1. Check out the repository code
+      # -----------------------------------------------------------------------
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # -----------------------------------------------------------------------
+      # 2. Set up QEMU (enables building multi-platform images, e.g. arm64)
+      # -----------------------------------------------------------------------
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      # -----------------------------------------------------------------------
+      # 3. Set up Docker Buildx (enhanced build engine with cache support)
+      # -----------------------------------------------------------------------
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # -----------------------------------------------------------------------
+      # 4. Generate image metadata (tags + labels) automatically
+      #    Docs: https://github.com/docker/metadata-action
+      #
+      #    Tag strategy produced by this step:
+      #      • Push to main          → image:main, image:sha-<short-sha>
+      #      • Push tag v1.2.3       → image:1.2.3, image:1.2, image:1, image:latest
+      #      • Pull Request          → image:pr-<number>  (not pushed)
+      # -----------------------------------------------------------------------
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.REGISTRY_NAME }}/${{ env.IMAGE_NAME }}
+          tags: |
+            # For semver git tags  →  v1.2.3 produces tags 1.2.3 / 1.2 / 1 / latest
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            # Always tag with the short commit SHA
+            type=sha,prefix=sha-,format=short
+            # Tag branch name on branch pushes
+            type=ref,event=branch
+            # Tag PR number on pull requests
+            type=ref,event=pr
+
+      # -----------------------------------------------------------------------
+      # 5. Authenticate with Magalu Cloud Container Registry
+      #    Credentials come from GitHub Secrets (see docs/secrets-setup.md)
+      # -----------------------------------------------------------------------
+      - name: Log in to Magalu Cloud Container Registry
+        # Only push when NOT on a pull request
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.MGC_REGISTRY_USERNAME }}
+          password: ${{ secrets.MGC_REGISTRY_PASSWORD }}
+
+      # -----------------------------------------------------------------------
+      # 6. Build the Docker image (and push if not a PR)
+      #    Uses GitHub Actions cache to speed up subsequent builds.
+      # -----------------------------------------------------------------------
+      - name: Build and push Docker image
+        id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile
+          # Push only on non-PR events
+          push: ${{ github.event_name != 'pull_request' }}
+          tags:   ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # Multi-platform build (remove or adjust if not needed)
+          platforms: linux/amd64,linux/arm64
+          # Layer cache stored in GitHub Actions cache
+          cache-from: type=gha
+          cache-to:   type=gha,mode=max
+          # Pass build-time arguments (add more as needed)
+          build-args: |
+            BUILD_DATE=${{ github.event.repository.updated_at }}
+            VCS_REF=${{ github.sha }}
+            VERSION=${{ steps.meta.outputs.version }}
+
+      # -----------------------------------------------------------------------
+      # 7. Print a summary in the Actions run so it's easy to find later
+      # -----------------------------------------------------------------------
+      - name: Write job summary
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "## Docker Image Published :whale:" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Field    | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|----------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Registry | \`${{ env.REGISTRY }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Image    | \`${{ env.REGISTRY }}/${{ env.REGISTRY_NAME }}/${{ env.IMAGE_NAME }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Tag      | \`${{ steps.meta.outputs.version }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Digest   | \`${{ steps.build.outputs.digest }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Commit   | \`${{ github.sha }}\` |" >> $GITHUB_STEP_SUMMARY
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # JOB 2 ─ Security scan with Trivy (runs after build, on non-PR pushes)
+  #          Remove this job if you don't want vulnerability scanning.
+  # ───────────────────────────────────────────────────────────────────────────
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    if: github.event_name != 'pull_request'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: >-
+            ${{ env.REGISTRY }}/${{ vars.MGC_REGISTRY_NAME }}/${{ vars.IMAGE_NAME || github.event.repository.name }}:${{ needs.build-and-push.outputs.image_tag }}
+          format: "table"
+          exit-code: "0"          # Set to "1" to fail the build on HIGH/CRITICAL findings
+          ignore-unfixed: true
+          vuln-type: "os,library"
+          severity: "CRITICAL,HIGH"
+        env:
+          REGISTRY: container-registry.br-se1.magalu.cloud
