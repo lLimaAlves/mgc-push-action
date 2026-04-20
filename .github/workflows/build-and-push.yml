@@ -43,6 +43,7 @@ jobs:
     outputs:
       image_tag:    ${{ steps.meta.outputs.version }}
       image_digest: ${{ steps.build.outputs.digest }}
+      image_ref:    ${{ steps.meta.outputs.tags }}
 
     steps:
       # -----------------------------------------------------------------------
@@ -160,8 +161,8 @@ jobs:
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
         with:
-          image-ref: >-
-            ${{ env.REGISTRY }}/${{ vars.MGC_REGISTRY_NAME }}/${{ vars.IMAGE_NAME || github.event.repository.name }}:${{ needs.build-and-push.outputs.image_tag }}
+          # Use the exact image ref produced by the build job
+          image-ref: ${{ needs.build-and-push.outputs.image_ref }}
           format: "table"
           exit-code: "0"          # Set to "1" to fail the build on HIGH/CRITICAL findings
           ignore-unfixed: true
@@ -169,3 +170,6 @@ jobs:
           severity: "CRITICAL,HIGH"
         env:
           REGISTRY: container-registry.br-se1.magalu.cloud
+          # Credentials so Trivy can pull from the private registry
+          TRIVY_USERNAME: ${{ secrets.MGC_REGISTRY_USERNAME }}
+          TRIVY_PASSWORD: ${{ secrets.MGC_REGISTRY_PASSWORD }}
